@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Reddit Alpha</title>
+    <link rel="stylesheet" href="https://unpkg.com/@picocss/pico@2/css/pico.min.css" />
+    <style>
+      .container { max-width: 1100px; margin: 0 auto; }
+      .card { padding: 1rem 1.25rem; border-radius: 1rem; box-shadow: 0 6px 18px rgba(0,0,0,.06); }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+
+      /* Loading overlay */
+      .loading-overlay {
+        position: fixed; inset: 0; display: none; place-items: center;
+        backdrop-filter: blur(3px); background: rgba(255,255,255,0.65); z-index: 9999;
+      }
+      .loading-overlay.show { display: grid; }
+      .spinner { width: 72px; height: 72px; border: 6px solid rgba(0,0,0,.15); border-top-color: rgba(0,0,0,.75);
+        border-radius: 50%; animation: spin .9s linear infinite; margin: 0 auto; }
+      @keyframes spin { to { transform: rotate(360deg); } }
+      .loading-text { margin-top: 1rem; text-align: center; opacity: .85; animation: pulse 1.4s ease-in-out infinite; color: black; }
+      @keyframes pulse { 0%,100%{opacity:.5} 50%{opacity:1} }
+
+      .error { background:#ffe5e5; color:#8a0000; padding:.6rem .8rem; border-radius:.6rem; }
+      .hidden { display:none; }
+      table td, table th { white-space: nowrap; }
+    </style>
+  </head>
+
+  <body>
+    <main class="container">
+      <header style="margin: 2rem 0 1rem;">
+        <hgroup>
+          <h1>Reddit Alpha</h1>
+          <p class="mono">Reddit buzz + FinBERT sentiment + market features</p>
+        </hgroup>
+      </header>
+
+      <section class="card" style="margin-bottom:1rem;">
+        <form id="analyzeForm">
+          <div class="grid">
+            <div>
+              <label for="tickers">Tickers (comma-separated)</label>
+              <input id="tickers" name="tickers" type="text" placeholder="AAPL, MSFT, NVDA" required />
+              <small class="mono">Example: AAPL, MSFT, NVDA, TSLA</small>
+            </div>
+            <div>
+              <label for="lookback_hours">Lookback (hours)</label>
+              <input id="lookback_hours" name="lookback_hours" type="number" min="1" max="1440" value="168" required />
+              <small class="mono">1–1440 hours</small>
+            </div>
+          </div>
+          <button id="submitBtn" type="submit">Run Analysis</button>
+        </form>
+        <div id="errorBox" class="error hidden mono" role="alert"></div>
+      </section>
+
+      <section id="resultsCard" class="card hidden">
+        <h3>Results</h3>
+        <p class="mono" id="summary"></p>
+        <div style="overflow:auto;">
+          <table id="resultsTable" role="grid">
+            <thead></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <!-- Loading overlay -->
+    <div id="loadingOverlay" class="loading-overlay" aria-hidden="true">
+      <div>
+        <div class="spinner" role="status" aria-label="Loading"></div>
+        <div class="loading-text mono">Fetching & analyzing data…</div>
+      </div>
+    </div>
+
+    <script>
+      const form = document.getElementById("analyzeForm");
+      const btn  = document.getElementById("submitBtn");
+      const overlay = document.getElementById("loadingOverlay");
+      const errorBox = document.getElementById("errorBox");
+      const resultsCard = document.getElementById("resultsCard");
+      const summary = document.getElementById("summary");
+      const thead = document.querySelector("#resultsTable thead");
+      const tbody = document.querySelector("#resultsTable tbody");
+
+      function showError(msg) {
+        errorBox.textContent = msg;
+        errorBox.classList.remove("hidden");
+        resultsCard.classList.add("hidden");
+      }
+      function clearError() {
+        errorBox.textContent = "";
+        errorBox.classList.add("hidden");
+      }
+      function setLoading(isLoading) {
+        if (isLoading) {
+          btn.disabled = true;
+          btn.textContent = "Analyzing…";
+          overlay.classList.add("show");
+        } else {
+          btn.disabled = false;
+          btn.textContent = "Run Analysis";
+          overlay.classList.remove("show");
+        }
+      }
+      function formatCell(val) {
+        if (typeof val === "number") {
+          // Show integers as ints; floats to 4dp
+          return Number.isInteger(val) ? String(val) : (Math.round(val * 10000) / 10000).toFixed(4);
+        }
+        return String(val);
+      }
+      function renderTable(columns, rows) {
+        // Build header
+        thead.innerHTML = "";
+        const htr = document.createElement("tr");
+        const thTicker = document.createElement("th");
+        thTicker.textContent = "Ticker";
+        htr.appendChild(thTicker);
+        columns.forEach(c => {
+          const th = document.createElement("th");
+          th.textContent = c;
+          htr.appendChild(th);
+        });
+        thead.appendChild(htr);
+
+        // Build body
+        tbody.innerHTML = "";
+        rows.forEach(r => {
+          const tr = document.createElement("tr");
+
+          const th = document.createElement("th");
+          th.textContent = r.ticker;
+          th.classList.add("mono");
+          tr.appendChild(th);
+
+          columns.forEach(c => {
+            const td = document.createElement("td");
+            td.textContent = formatCell(r[c]);
+            td.classList.add("mono");
+            tr.appendChild(td);
+          });
+
+          tbody.appendChild(tr);
+        });
+      }
+
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        clearError();
+
+        const tickers = document.getElementById("tickers").value.trim();
+        const lookback = document.getElementById("lookback_hours").value.trim();
+
+        if (!tickers) { showError("Please provide at least one ticker."); return; }
+
+        setLoading(true);
+        try {
+          const resp = await fetch("/api/analytics", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ tickers, lookback_hours: lookback })
+          });
+
+          const data = await resp.json().catch(() => ({}));
+
+          if (!resp.ok) {
+            showError(data.error || "Analysis failed.");
+            return;
+          }
+
+          summary.textContent = `Tickers: ${data.tickers.join(", ")} · Lookback: ${data.lookback_hours}h`;
+          renderTable(data.columns, data.rows);
+          resultsCard.classList.remove("hidden");
+        } catch (err) {
+          showError("Network error. Please try again.");
+        } finally {
+          setLoading(false);
+        }
+      });
+    </script>
+  </body>
+</html>
